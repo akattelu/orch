@@ -18,3 +18,4 @@ Features
 [x] Add some color to the splash art
 [x] Enable access to the WebSearch tool for the agents
 [x] Enable access to the WebFetch tool for the agents
+[x] Lets add support for making this interactive with OpenTUI and react. here are some docs: https://raw.githubusercontent.com/anomalyco/opentui/refs/heads/main/packages/react/README.md https://raw.githubusercontent.com/anomalyco/opentui/refs/heads/main/README.md

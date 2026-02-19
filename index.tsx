@@ -1,0 +1,298 @@
+import { createCliRenderer } from "@opentui/core";
+import { createRoot, useKeyboard, useTerminalDimensions } from "@opentui/react";
+import { useState, useEffect, useRef } from "react";
+import { query, type ModelUsage } from "@anthropic-ai/claude-agent-sdk";
+import { readFileSync, writeFileSync } from "fs";
+import { join } from "path";
+import { execSync } from "child_process";
+
+const tasksPath = join(process.cwd(), "TASKS.md");
+
+// --- Types ---
+
+interface TaskItem {
+  status: "complete" | "incomplete";
+  text: string;
+}
+
+interface TokenStats {
+  input: number;
+  output: number;
+  costUSD: number;
+}
+
+// --- Helper Functions ---
+
+function loadTasks(): TaskItem[] {
+  try {
+    const content = readFileSync(tasksPath, "utf-8");
+    return content
+      .split("\n")
+      .map((line) => {
+        const match = line.match(/^\[(.)\]\s(.+)$/);
+        if (match) {
+          return {
+            status: match[1] === "x" ? ("complete" as const) : ("incomplete" as const),
+            text: match[2],
+          };
+        }
+        return null;
+      })
+      .filter((t): t is TaskItem => t !== null);
+  } catch {
+    return [];
+  }
+}
+
+function getFirstIncompleteTask(): string | null {
+  return loadTasks().find((t) => t.status === "incomplete")?.text ?? null;
+}
+
+function getIncompleteTaskCount(): number {
+  return loadTasks().filter((t) => t.status === "incomplete").length;
+}
+
+function gitCommitTask(taskDescription: string): void {
+  try {
+    execSync("git add -A", { stdio: "pipe" });
+    const commitMessage = `Complete task: ${taskDescription}`;
+    execSync(`git commit -m ${JSON.stringify(commitMessage)}`, { stdio: "pipe" });
+  } catch {
+    // Ignore git errors (e.g. nothing to commit)
+  }
+}
+
+// --- App Component ---
+
+function App() {
+  const [tasks, setTasks] = useState<TaskItem[]>(() => loadTasks());
+  const [activityLog, setActivityLog] = useState<string[]>([]);
+  const [currentTaskIdx, setCurrentTaskIdx] = useState<number>(-1);
+  const [iteration, setIteration] = useState(0);
+  const [stats, setStats] = useState<TokenStats>({ input: 0, output: 0, costUSD: 0 });
+  const [agentStatus, setAgentStatus] = useState<"Starting" | "Running" | "Done">("Starting");
+  const { width, height } = useTerminalDimensions();
+  const iterRef = useRef(0);
+
+  useKeyboard((key) => {
+    if (key.name === "q" || (key.ctrl && key.name === "c")) {
+      process.exit(0);
+    }
+  });
+
+  useEffect(() => {
+    async function agentLoop() {
+      while (getIncompleteTaskCount() > 0) {
+        iterRef.current++;
+        const iterNum = iterRef.current;
+        setIteration(iterNum);
+        setAgentStatus("Running");
+        setActivityLog([]);
+
+        const freshTasks = loadTasks();
+        const taskIdx = freshTasks.findIndex((t) => t.status === "incomplete");
+        setCurrentTaskIdx(taskIdx);
+        setTasks(freshTasks);
+
+        const currentTask = getFirstIncompleteTask();
+
+        for await (const message of query({
+          prompt:
+            "Read the TASKS.md file in the repository root. Find the first task that is incomplete (marked with [ ]) and start working on it. Once the task is complete, mark it as complete in TASKS.md by changing [ ] to [x]. Work on only one task.",
+          options: {
+            model: "claude-sonnet-4-6",
+            allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "WebFetch"],
+            permissionMode: "bypassPermissions",
+          },
+        })) {
+          if (message.type === "assistant") {
+            for (const block of message.message.content) {
+              if (block.type === "tool_use") {
+                const input = block.input as Record<string, unknown>;
+                let hint = "";
+                if (typeof input.command === "string") hint = `$ ${input.command}`;
+                else if (typeof input.file_path === "string")
+                  hint = input.file_path.replace(process.cwd() + "/", "");
+                else if (typeof input.pattern === "string") hint = input.pattern;
+                else if (typeof input.path === "string")
+                  hint = input.path.replace(process.cwd() + "/", "");
+                const trimmed = hint.length > 55 ? hint.slice(0, 52) + "..." : hint;
+                const entry = `\u{1F527} ${block.name}${trimmed ? ": " + trimmed : ""}`;
+                setActivityLog((prev) => [...prev.slice(-200), entry]);
+              }
+            }
+          } else if (message.type === "result") {
+            const usages = Object.values(message.modelUsage) as ModelUsage[];
+            setStats({
+              input: usages.reduce((s, m) => s + m.inputTokens, 0),
+              output: usages.reduce((s, m) => s + m.outputTokens, 0),
+              costUSD: message.total_cost_usd,
+            });
+          }
+        }
+
+        if (currentTask) gitCommitTask(currentTask);
+
+        const updatedTasks = loadTasks();
+        setTasks(updatedTasks);
+        setCurrentTaskIdx(-1);
+      }
+
+      setAgentStatus("Done");
+      setCurrentTaskIdx(-1);
+    }
+
+    agentLoop();
+  }, []);
+
+  const leftPanelWidth = Math.max(28, Math.floor(width * 0.36));
+  const statusColor =
+    agentStatus === "Done" ? "#50fa7b" : agentStatus === "Running" ? "#f1fa8c" : "#8be9fd";
+
+  const completedCount = tasks.filter((t) => t.status === "complete").length;
+  const incompleteCount = tasks.filter((t) => t.status === "incomplete").length;
+
+  return (
+    <box flexDirection="column" width={width} height={height} backgroundColor="#282a36">
+      {/* Header */}
+      <box
+        border
+        title=" \u{1F916} ORCH "
+        backgroundColor="#1e1f2a"
+        height={3}
+        paddingLeft={1}
+        borderColor="#6272a4"
+      >
+        <text>
+          <span fg="#bd93f9">Autonomous Task Agent</span>
+          <span fg="#6272a4"> — powered by Claude Sonnet — press </span>
+          <span fg="#f8f8f2">q</span>
+          <span fg="#6272a4"> to quit</span>
+        </text>
+      </box>
+
+      {/* Main content */}
+      <box flexDirection="row" flexGrow={1}>
+        {/* Task List Panel */}
+        <scrollbox
+          title={` Tasks (${completedCount}/${completedCount + incompleteCount}) `}
+          focused
+          width={leftPanelWidth}
+          borderColor="#6272a4"
+          stickyScroll={false}
+          style={{
+            rootOptions: { backgroundColor: "#1e1f2a", borderColor: "#6272a4" },
+            wrapperOptions: { backgroundColor: "#1e1f2a" },
+            viewportOptions: { backgroundColor: "#1e1f2a" },
+            contentOptions: { backgroundColor: "#1e1f2a" },
+            scrollbarOptions: {
+              trackOptions: {
+                foregroundColor: "#6272a4",
+                backgroundColor: "#44475a",
+              },
+            },
+          }}
+        >
+          {tasks.map((task, i) => {
+            const isCurrent = i === currentTaskIdx;
+            const fg = isCurrent
+              ? "#ffd700"
+              : task.status === "complete"
+                ? "#50fa7b"
+                : "#6272a4";
+            const icon = isCurrent ? "\u2192" : task.status === "complete" ? "\u2713" : " ";
+            const bracket = task.status === "complete" ? "[x]" : "[ ]";
+            const label = `${icon} ${bracket} ${task.text}`;
+            return (
+              <box key={i} paddingLeft={1}>
+                <text fg={fg}>{label}</text>
+              </box>
+            );
+          })}
+        </scrollbox>
+
+        {/* Activity Log Panel */}
+        <scrollbox
+          title={` Agent Activity — Iteration #${iteration} `}
+          focused={false}
+          flexGrow={1}
+          stickyScroll
+          stickyStart="bottom"
+          borderColor="#6272a4"
+          style={{
+            rootOptions: { backgroundColor: "#282a36", borderColor: "#6272a4" },
+            wrapperOptions: { backgroundColor: "#282a36" },
+            viewportOptions: { backgroundColor: "#282a36" },
+            contentOptions: { backgroundColor: "#282a36" },
+            scrollbarOptions: {
+              trackOptions: {
+                foregroundColor: "#6272a4",
+                backgroundColor: "#44475a",
+              },
+            },
+          }}
+        >
+          {activityLog.length === 0 ? (
+            <box paddingLeft={1} paddingTop={1}>
+              <text fg="#6272a4">Waiting for agent to start...</text>
+            </box>
+          ) : (
+            activityLog.map((entry, i) => (
+              <box key={i} paddingLeft={1}>
+                <text fg="#8be9fd">{entry}</text>
+              </box>
+            ))
+          )}
+        </scrollbox>
+      </box>
+
+      {/* Footer Stats */}
+      <box border height={3} paddingLeft={1} backgroundColor="#1e1f2a" borderColor="#6272a4">
+        <text>
+          <span fg="#6272a4">Status: </span>
+          <span fg={statusColor}>{agentStatus}</span>
+          <span fg="#44475a">  \u2502  </span>
+          <span fg="#6272a4">Iter: </span>
+          <span fg="#f8f8f2">#{iteration}</span>
+          <span fg="#44475a">  \u2502  </span>
+          <span fg="#6272a4">Tokens: </span>
+          <span fg="#f8f8f2">
+            {stats.input.toLocaleString()} in + {stats.output.toLocaleString()} out
+          </span>
+          <span fg="#44475a">  \u2502  </span>
+          <span fg="#6272a4">Cost: </span>
+          <span fg="#f8f8f2">${stats.costUSD.toFixed(4)} USD</span>
+        </text>
+      </box>
+    </box>
+  );
+}
+
+// --- Entry Point ---
+
+const args = process.argv.slice(2);
+
+// Handle subcommands before starting the TUI
+if (args[0] === "add" && args[1]) {
+  const newTask = args.slice(1).join(" ");
+  const content = readFileSync(tasksPath, "utf-8");
+  writeFileSync(tasksPath, content.trim() + "\n[ ] " + newTask + "\n");
+  console.log(`Added task: ${newTask}`);
+  process.exit(0);
+}
+
+if (args[0] === "list") {
+  const tasks = loadTasks();
+  const completed = tasks.filter((t) => t.status === "complete").length;
+  const incomplete = tasks.filter((t) => t.status === "incomplete").length;
+  console.log("Tasks:\n");
+  tasks.forEach((task) => {
+    console.log(`  [${task.status === "complete" ? "x" : " "}] ${task.text}`);
+  });
+  console.log(`\nTotal: ${completed} completed, ${incomplete} incomplete`);
+  process.exit(0);
+}
+
+// Start the interactive TUI
+const renderer = await createCliRenderer({ exitOnCtrlC: true });
+createRoot(renderer).render(<App />);
