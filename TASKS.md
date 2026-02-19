@@ -25,3 +25,4 @@ Features
 [x] Make it so that there are 2 concurrent agents working on the task queue at a given time. Each of these will work on their own worktree and merge changes to local main. This should still continue until there are no tasks left. in The TUI the user can use left/right arrows to switch between the output for each agent and view them
 [x] there are a bunch of characters in the TUI like \u2502, can you remove them because i dont think theyre rendering or coloring correctly
 [x] generate a unique name for each worktree branch, and if the agent is resuming a task make sure it uses the exsiting worktree for that
+[x] Add MCP support to the agents and make it so that they can use this tool specifically for ht mcp { "mcpServers": { "ht-mcp": { "command": "ht-mcp", "args": ["--debug"] } } }

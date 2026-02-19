@@ -373,6 +373,12 @@ Instructions:
             model: "claude-sonnet-4-6",
             allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "WebFetch"],
             permissionMode: "bypassPermissions",
+            mcpServers: {
+              "ht-mcp": {
+                command: "ht-mcp",
+                args: ["--debug"],
+              },
+            },
           },
         })) {
           if (message.type === "assistant") {
@@ -430,6 +436,12 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
                   model: "claude-sonnet-4-6",
                   allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
                   permissionMode: "bypassPermissions",
+                  mcpServers: {
+                    "ht-mcp": {
+                      command: "ht-mcp",
+                      args: ["--debug"],
+                    },
+                  },
                 },
               })) {
                 if (message.type === "assistant") {
