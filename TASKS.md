@@ -26,3 +26,4 @@ Features
 [x] there are a bunch of characters in the TUI like \u2502, can you remove them because i dont think theyre rendering or coloring correctly
 [x] generate a unique name for each worktree branch, and if the agent is resuming a task make sure it uses the exsiting worktree for that
 [x] Fix these extraneous characters showing in "🤖 ORCH" or "⌨️  Prompt"
+[x] Add MCP support to the agents and make it so that they can use this tool specifically for ht mcp { "mcpServers": { "ht-mcp": { "command": "ht-mcp", "args": ["--debug"] } } }
