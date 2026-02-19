@@ -543,7 +543,7 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
       {/* Header */}
       <box
         border
-        title=" \u{1F916} ORCH "
+        title=" ORCH "
         backgroundColor="#1e1f2a"
         height={3}
         paddingLeft={1}
@@ -563,7 +563,7 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
       <box flexDirection="row" flexGrow={1}>
         {/* Task List Panel */}
         <scrollbox
-          title={` \u{1F4CB} Tasks (${completedCount}/${totalCount}) `}
+          title={` Tasks (${completedCount}/${totalCount}) `}
           focused
           width={leftPanelWidth}
           borderColor="#6272a4"
@@ -705,7 +705,7 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
         paddingRight={1}
         backgroundColor="#1e1f2a"
         borderColor={promptMsg ? promptMsg.color : "#44475a"}
-        title=" \u2328\ufe0f  Prompt "
+        title=" Prompt "
       >
         <box flexDirection="row" flexGrow={1}>
           <text fg="#bd93f9">&gt; </text>
