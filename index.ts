@@ -96,27 +96,48 @@ if (args[0] === "list") {
 
 // Print a splash screen with introductory text
 function printSplashScreen(): void {
-  const line = "═".repeat(60);
+  const RESET = "\x1b[0m";
+  const BOLD = "\x1b[1m";
+  const BRIGHT_CYAN = "\x1b[96m";
+  const BRIGHT_YELLOW = "\x1b[93m";
+  const BRIGHT_WHITE = "\x1b[97m";
+  const CYAN = "\x1b[36m";
+
+  const W = 60;
+  const line = "═".repeat(W);
+
+  function stripAnsi(str: string): string {
+    return str.replace(/\x1b\[[0-9;]*m/g, "");
+  }
+
+  function padRow(coloredContent: string): string {
+    const visibleLen = stripAnsi(coloredContent).length;
+    const padding = " ".repeat(Math.max(0, W - visibleLen));
+    return `${BRIGHT_CYAN}║${RESET}${coloredContent}${padding}${BRIGHT_CYAN}║${RESET}`;
+  }
+
+  const L = BRIGHT_YELLOW + BOLD;
+
   console.log(`
-╔${line}╗
-║${"  ██████╗ ██████╗  ██████╗██╗  ██╗".padEnd(60)}║
-║${"  ██╔═══██╗██╔══██╗██╔════╝██║  ██║".padEnd(60)}║
-║${"  ██║   ██║██████╔╝██║     ███████║".padEnd(60)}║
-║${"  ██║   ██║██╔══██╗██║     ██╔══██║".padEnd(60)}║
-║${"  ╚██████╔╝██║  ██║╚██████╗██║  ██║".padEnd(60)}║
-║${"   ╚═════╝ ╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝".padEnd(60)}║
-║${"".padEnd(60)}║
-║${"  Autonomous Task Agent — powered by Claude".padEnd(60)}║
-║${"".padEnd(60)}║
-║${"  Reads TASKS.md, completes each task in order,".padEnd(60)}║
-║${"  commits changes, and loops until all done.".padEnd(60)}║
-║${"".padEnd(60)}║
-║${"  Usage:".padEnd(60)}║
-║${"    bun run index.ts              Run the agent".padEnd(60)}║
-║${"    bun run index.ts add <task>   Add a new task".padEnd(60)}║
-║${"    bun run index.ts list         List all tasks".padEnd(60)}║
-║${"".padEnd(60)}║
-╚${line}╝
+${BRIGHT_CYAN}╔${line}╗${RESET}
+${padRow(`${L}  ██████╗ ██████╗  ██████╗██╗  ██╗${RESET}`)}
+${padRow(`${L}  ██╔═══██╗██╔══██╗██╔════╝██║  ██║${RESET}`)}
+${padRow(`${L}  ██║   ██║██████╔╝██║     ███████║${RESET}`)}
+${padRow(`${L}  ██║   ██║██╔══██╗██║     ██╔══██║${RESET}`)}
+${padRow(`${L}  ╚██████╔╝██║  ██║╚██████╗██║  ██║${RESET}`)}
+${padRow(`${L}   ╚═════╝ ╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝${RESET}`)}
+${padRow("")}
+${padRow(`${BRIGHT_WHITE}  Autonomous Task Agent — powered by Claude${RESET}`)}
+${padRow("")}
+${padRow(`${CYAN}  Reads TASKS.md, completes each task in order,${RESET}`)}
+${padRow(`${CYAN}  commits changes, and loops until all done.${RESET}`)}
+${padRow("")}
+${padRow(`${BRIGHT_WHITE}  Usage:${RESET}`)}
+${padRow(`${CYAN}    bun run index.ts              Run the agent${RESET}`)}
+${padRow(`${CYAN}    bun run index.ts add <task>   Add a new task${RESET}`)}
+${padRow(`${CYAN}    bun run index.ts list         List all tasks${RESET}`)}
+${padRow("")}
+${BRIGHT_CYAN}╚${line}╝${RESET}
 `);
 }
 

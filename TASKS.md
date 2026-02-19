@@ -15,5 +15,5 @@ Features
 [x] make a 'splash screen' that shows a small introductory text when the agent starts
 [x] print a message whenever the agent does a tool call with a tiny amount of information on what the tool call is
 [x] At the end of each agent task iteration print out the number of tokens used (and approx cost)
-[ ] Add some color to the splash art
+[x] Add some color to the splash art
 [ ] Enable access to the WebSearch tool for the agents
