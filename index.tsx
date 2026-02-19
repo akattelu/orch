@@ -320,7 +320,7 @@ Instructions:
           // Acquire merge lock — only one agent merges to main at a time
           await acquireMergeLock();
           try {
-            appendLog(agentId, `\u{1F500} Merging ${branchName} \u2192 main...`);
+            appendLog(agentId, `\u{1F500} Merging ${branchName} -> main...`);
             const merged = mergeToMain(branchName, currentTask);
 
             if (!merged) {
@@ -408,7 +408,7 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
         writeFileSync(tasksPath, content.trim() + "\n[ ] " + taskText + "\n");
         const updated = loadTasks();
         setTasks(updated);
-        setPromptMsg({ text: `\u2713 Task added: ${taskText}`, color: "#50fa7b" });
+        setPromptMsg({ text: `+ Task added: ${taskText}`, color: "#50fa7b" });
         setTimeout(() => setPromptMsg(null), 3000);
         startAgentLoop();
       } else {
@@ -431,8 +431,8 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
   const progressPct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
   const progressBarWidth = Math.max(4, leftPanelWidth - 16);
   const progressFilled = Math.round((progressPct / 100) * progressBarWidth);
-  const progressFilledStr = "\u2588".repeat(progressFilled);
-  const progressEmptyStr = "\u2591".repeat(progressBarWidth - progressFilled);
+  const progressFilledStr = "#".repeat(progressFilled);
+  const progressEmptyStr = "-".repeat(progressBarWidth - progressFilled);
 
   const activeAgent = agentStates[activeAgentView];
   const activeColor = AGENT_COLORS[activeAgentView];
@@ -446,8 +446,8 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
 
   const a0 = agentStates[0];
   const a1 = agentStates[1];
-  const a0Icon = a0.status === "Done" ? "\u2713" : a0.status === "Running" ? "\u25b6" : "\u00b7";
-  const a1Icon = a1.status === "Done" ? "\u2713" : a1.status === "Running" ? "\u25b6" : "\u00b7";
+  const a0Icon = a0.status === "Done" ? "x" : a0.status === "Running" ? ">" : ".";
+  const a1Icon = a1.status === "Done" ? "x" : a1.status === "Running" ? ">" : ".";
 
   return (
     <box flexDirection="column" width={width} height={height} backgroundColor="#282a36">
@@ -511,10 +511,10 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
               ? "#50fa7b"
               : "#6272a4";
             const icon = isBusy
-              ? agentOnTask >= 0 ? `${agentOnTask + 1}` : "\u25b6"
+              ? agentOnTask >= 0 ? `${agentOnTask + 1}` : ">"
               : isComplete
-              ? "\u2713"
-              : "\u00b7";
+              ? "x"
+              : ".";
             const numStr = String(i + 1).padStart(2, " ");
             const maxTextLen = Math.max(8, leftPanelWidth - 9);
             const label =
@@ -619,7 +619,7 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
         title=" \u2328\ufe0f  Prompt "
       >
         <box flexDirection="row" flexGrow={1}>
-          <text fg="#bd93f9">\u203a </text>
+          <text fg="#bd93f9">&gt; </text>
           <input
             key={inputKey}
             focused
