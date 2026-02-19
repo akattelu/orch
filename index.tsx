@@ -151,6 +151,12 @@ function App() {
 
   const completedCount = tasks.filter((t) => t.status === "complete").length;
   const incompleteCount = tasks.filter((t) => t.status === "incomplete").length;
+  const totalCount = completedCount + incompleteCount;
+  const progressPct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+  const progressBarWidth = Math.max(4, leftPanelWidth - 16);
+  const progressFilled = Math.round((progressPct / 100) * progressBarWidth);
+  const progressFilledStr = "\u2588".repeat(progressFilled);
+  const progressEmptyStr = "\u2591".repeat(progressBarWidth - progressFilled);
 
   return (
     <box flexDirection="column" width={width} height={height} backgroundColor="#282a36">
@@ -175,7 +181,7 @@ function App() {
       <box flexDirection="row" flexGrow={1}>
         {/* Task List Panel */}
         <scrollbox
-          title={` Tasks (${completedCount}/${completedCount + incompleteCount}) `}
+          title={` \u{1F4CB} Tasks (${completedCount}/${totalCount}) `}
           focused
           width={leftPanelWidth}
           borderColor="#6272a4"
@@ -193,19 +199,34 @@ function App() {
             },
           }}
         >
+          {/* Progress bar */}
+          <box paddingLeft={1} paddingTop={1} paddingBottom={1}>
+            <text>
+              <span fg="#50fa7b">{progressFilledStr}</span>
+              <span fg="#44475a">{progressEmptyStr}</span>
+              <span fg="#bd93f9">  {progressPct}%</span>
+            </text>
+          </box>
           {tasks.map((task, i) => {
             const isCurrent = i === currentTaskIdx;
-            const fg = isCurrent
-              ? "#ffd700"
-              : task.status === "complete"
-                ? "#50fa7b"
-                : "#6272a4";
-            const icon = isCurrent ? "\u2192" : task.status === "complete" ? "\u2713" : " ";
-            const bracket = task.status === "complete" ? "[x]" : "[ ]";
-            const label = `${icon} ${bracket} ${task.text}`;
+            const isComplete = task.status === "complete";
+            const fg = isCurrent ? "#ffd700" : isComplete ? "#50fa7b" : "#6272a4";
+            const icon = isCurrent ? "\u25b6" : isComplete ? "\u2713" : "\u00b7";
+            const numStr = String(i + 1).padStart(2, " ");
+            const maxTextLen = Math.max(8, leftPanelWidth - 9);
+            const label =
+              task.text.length > maxTextLen
+                ? task.text.slice(0, maxTextLen - 2) + ".."
+                : task.text;
             return (
-              <box key={i} paddingLeft={1}>
-                <text fg={fg}>{label}</text>
+              <box
+                key={i}
+                paddingLeft={1}
+                backgroundColor={isCurrent ? "#2e303e" : "#1e1f2a"}
+              >
+                <text fg={fg}>
+                  {numStr} {icon} {label}
+                </text>
               </box>
             );
           })}
