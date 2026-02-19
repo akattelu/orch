@@ -147,7 +147,26 @@ async function runAgentLoop() {
         permissionMode: "bypassPermissions",
       },
     })) {
-      if ("result" in message) {
+      if (message.type === "assistant") {
+        // Print a brief message for each tool call
+        for (const block of message.message.content) {
+          if (block.type === "tool_use") {
+            const input = block.input as Record<string, unknown>;
+            let hint = "";
+            if (typeof input.command === "string") {
+              hint = `$ ${input.command}`;
+            } else if (typeof input.file_path === "string") {
+              hint = input.file_path.replace(process.cwd() + "/", "");
+            } else if (typeof input.pattern === "string") {
+              hint = input.pattern;
+            } else if (typeof input.path === "string") {
+              hint = input.path.replace(process.cwd() + "/", "");
+            }
+            const trimmed = hint.length > 60 ? hint.slice(0, 57) + "..." : hint;
+            console.log(`  🔧 ${block.name}${trimmed ? ": " + trimmed : ""}`);
+          }
+        }
+      } else if ("result" in message) {
         console.log(message.result);
       }
     }

@@ -13,3 +13,4 @@ Features
 [x] Print out some output so we can see what the model is currently doing like its train of thought
 [x] after each task is complete, the agent should stage and commit the changes with git
 [x] make a 'splash screen' that shows a small introductory text when the agent starts
+[x] print a message whenever the agent does a tool call with a tiny amount of information on what the tool call is
