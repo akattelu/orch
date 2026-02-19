@@ -1,4 +1,4 @@
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { query, type ModelUsage } from "@anthropic-ai/claude-agent-sdk";
 import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { execSync } from "child_process";
@@ -137,6 +137,9 @@ async function runAgentLoop() {
     // Capture the current first incomplete task before running the agent
     const currentTask = getFirstIncompleteTask();
 
+    // Track usage from result message
+    let iterationTokens = { input: 0, output: 0, costUSD: 0 };
+
     // Run the agent for one task
     for await (const message of query({
       prompt:
@@ -166,10 +169,23 @@ async function runAgentLoop() {
             console.log(`  🔧 ${block.name}${trimmed ? ": " + trimmed : ""}`);
           }
         }
-      } else if ("result" in message) {
-        console.log(message.result);
+      } else if (message.type === "result") {
+        // Capture token usage and cost from the result message
+        const modelUsageEntries = Object.values(message.modelUsage) as ModelUsage[];
+        iterationTokens.input = modelUsageEntries.reduce((sum, m) => sum + m.inputTokens, 0);
+        iterationTokens.output = modelUsageEntries.reduce((sum, m) => sum + m.outputTokens, 0);
+        iterationTokens.costUSD = message.total_cost_usd;
+
+        if (message.subtype === "success") {
+          console.log(message.result);
+        }
       }
     }
+
+    // Print token usage summary for this iteration
+    const totalTokens = iterationTokens.input + iterationTokens.output;
+    console.log(`\n📊 Tokens used: ${iterationTokens.input.toLocaleString()} input + ${iterationTokens.output.toLocaleString()} output = ${totalTokens.toLocaleString()} total`);
+    console.log(`💰 Approx cost: $${iterationTokens.costUSD.toFixed(4)} USD`);
     
     // Stage and commit changes for the completed task
     if (currentTask) {
