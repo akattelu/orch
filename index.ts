@@ -167,7 +167,7 @@ async function runAgentLoop() {
         "Read the TASKS.md file in the repository root. Find the first task that is incomplete (marked with [ ]) and start working on it. Once the task is complete, mark it as complete in TASKS.md by changing [ ] to [x]. Work on only one task.",
       options: {
         model: "claude-sonnet-4-6",
-        allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch"],
+        allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "WebFetch"],
         permissionMode: "bypassPermissions",
       },
     })) {
