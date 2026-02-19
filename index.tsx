@@ -5,6 +5,7 @@ import { query, type ModelUsage } from "@anthropic-ai/claude-agent-sdk";
 import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { execSync } from "child_process";
+import { createHash } from "crypto";
 
 const mainRepoPath = process.cwd();
 const tasksPath = join(mainRepoPath, "TASKS.md");
@@ -120,6 +121,89 @@ function removeWorktree(worktreePath: string, branchName: string): void {
   } catch {
     // ignore
   }
+}
+
+/**
+ * Generate a unique, stable branch name from a task description.
+ * The name is deterministic so the same task always maps to the same branch.
+ */
+function taskToBranchName(taskText: string): string {
+  // Build a slug from the first ~40 characters of the task
+  const slug = taskText
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/, "");
+
+  // Append a short hash of the full task text for uniqueness
+  const hash = createHash("sha1").update(taskText).digest("hex").slice(0, 8);
+  return `task/${slug}-${hash}`;
+}
+
+/**
+ * Find an existing git worktree that is checked out on the given branch.
+ * Returns the worktree path, or null if none exists.
+ */
+function findExistingWorktree(branchName: string): string | null {
+  try {
+    const output = execSync("git worktree list --porcelain", {
+      cwd: mainRepoPath,
+      stdio: "pipe",
+    }).toString();
+
+    // Each worktree entry is separated by a blank line
+    const entries = output.trim().split(/\n\n+/);
+    for (const entry of entries) {
+      const lines = entry.trim().split("\n");
+      const worktreeLine = lines.find((l) => l.startsWith("worktree "));
+      const branchLine = lines.find((l) => l.startsWith("branch "));
+
+      if (worktreeLine && branchLine) {
+        const worktreePath = worktreeLine.slice("worktree ".length);
+        const branch = branchLine.slice("branch refs/heads/".length);
+        if (branch === branchName) {
+          return worktreePath;
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+/**
+ * Create a new worktree or reuse an existing one for the given branch.
+ * Returns { path, resumed } where resumed=true when an existing worktree was reused.
+ */
+function getOrCreateWorktree(
+  branchName: string
+): { path: string; resumed: boolean } {
+  // Check if a worktree already exists for this branch (resumption case)
+  const existing = findExistingWorktree(branchName);
+  if (existing) {
+    return { path: existing, resumed: true };
+  }
+
+  // Create a fresh worktree path with a timestamp to avoid collisions
+  const worktreePath = `/tmp/orch-worktree-${Date.now()}`;
+
+  try {
+    // Try to create a new branch + worktree
+    execSync(`git worktree add -b "${branchName}" "${worktreePath}"`, {
+      cwd: mainRepoPath,
+      stdio: "pipe",
+    });
+  } catch {
+    // Branch already exists (but has no worktree) — check it out instead
+    execSync(`git worktree add "${worktreePath}" "${branchName}"`, {
+      cwd: mainRepoPath,
+      stdio: "pipe",
+    });
+  }
+
+  return { path: worktreePath, resumed: false };
 }
 
 // --- Concurrent task claiming (module-level, atomic in single-threaded JS) ---
@@ -251,15 +335,20 @@ function App() {
         updateAgent(agentId, { currentTaskIdx: taskIdx });
         setTasks(freshTasks);
 
-        // Create an isolated git worktree for this task
-        const branchName = `task/agent${agentId + 1}-iter-${iterNum}`;
-        const worktreePath = `/tmp/orch-worktree-a${agentId}-${iterNum}-${Date.now()}`;
+        // Derive a unique, stable branch name from the task text
+        const branchName = taskToBranchName(currentTask);
+        let worktreePath = "";
         let worktreeCreated = false;
 
         try {
-          createWorktree(branchName, worktreePath);
+          const wt = getOrCreateWorktree(branchName);
+          worktreePath = wt.path;
           worktreeCreated = true;
-          appendLog(agentId, `\u{1F333} Worktree: ${branchName}`);
+          if (wt.resumed) {
+            appendLog(agentId, `\u{1F504} Resuming worktree: ${branchName}`);
+          } else {
+            appendLog(agentId, `\u{1F333} Worktree: ${branchName}`);
+          }
         } catch (e) {
           appendLog(agentId, `\u26A0\uFE0F Worktree failed (${e}), skipping task`);
           releaseTask(currentTask);
