@@ -27,3 +27,6 @@ Features
 [x] generate a unique name for each worktree branch, and if the agent is resuming a task make sure it uses the exsiting worktree for that
 [x] Fix these extraneous characters showing in "🤖 ORCH" or "⌨️  Prompt"
 [x] Add MCP support to the agents and make it so that they can use this tool specifically for ht mcp { "mcpServers": { "ht-mcp": { "command": "ht-mcp", "args": ["--debug"] } } }
+[ ] Right now if i have 0 incomplete tasks then add 2 tasks in the TUI, the 2nd agent doesn't do anything. fix this bug, so that the agent can pick up the second task.
+[ ] use the ht-mcp tools to run `bun run index.tsx` and then look at the TUI and tell me what you think of it. Output your opinion into UI_REVIEW.md
+[ ] rearchitect the system so that instead of running in a "dumb loop" it uses one "lead" agent. this agent should be managed by the claude code agent sdk and it should have tools for managing some of the operations that we already do, such as adding tasks, spawning new agents (and assigning them a task) and then continuing with spawning, assigning until all the tasks are complete and then it should wait for more tasks. i should be able to talk to the lead agent while it is waiting for other tasks to complete
