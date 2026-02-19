@@ -22,5 +22,6 @@ Features
 [x] Format the task list in a nicer way in the TUI
 [x] Add a prompt bar at the bottom where a user watching the agents can add a task with /add
 [x] Make it so that each agent loop will start its own worktree to keep the changes isolated. Then have the agent merge the change to main once its done with its own task. The agent might run into merge conflicts when doing this, so it should fix those conflicts because it has the most context on the changes.
-[ ] Make it so that there are 2 concurrent agents working on the task queue at a given time. Each of these will work on their own worktree and merge changes to local main. This should still continue until there are no tasks left. in The TUI the user can use left/right arrows to switch between the output for each agent and view them
+[x] Make it so that there are 2 concurrent agents working on the task queue at a given time. Each of these will work on their own worktree and merge changes to local main. This should still continue until there are no tasks left. in The TUI the user can use left/right arrows to switch between the output for each agent and view them
 [ ] there are a bunch of characters in the TUI like \u2502, can you remove them because i dont think theyre rendering or coloring correctly
+[ ] generate a unique name for each worktree branch, and if the agent is resuming a task make sure it uses the exsiting worktree for that

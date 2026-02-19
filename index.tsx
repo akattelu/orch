@@ -22,6 +22,14 @@ interface TokenStats {
   costUSD: number;
 }
 
+interface AgentState {
+  activityLog: string[];
+  currentTaskIdx: number;
+  iteration: number;
+  stats: TokenStats;
+  status: "Starting" | "Running" | "Done" | "Idle";
+}
+
 // --- Helper Functions ---
 
 function loadTasks(): TaskItem[] {
@@ -43,10 +51,6 @@ function loadTasks(): TaskItem[] {
   } catch {
     return [];
   }
-}
-
-function getFirstIncompleteTask(): string | null {
-  return loadTasks().find((t) => t.status === "incomplete")?.text ?? null;
 }
 
 function getIncompleteTaskCount(): number {
@@ -118,172 +122,276 @@ function removeWorktree(worktreePath: string, branchName: string): void {
   }
 }
 
+// --- Concurrent task claiming (module-level, atomic in single-threaded JS) ---
+
+const claimedTasks = new Set<string>();
+
+function claimNextTask(): string | null {
+  const tasks = loadTasks();
+  const available = tasks.find(
+    (t) => t.status === "incomplete" && !claimedTasks.has(t.text)
+  );
+  if (!available) return null;
+  claimedTasks.add(available.text);
+  return available.text;
+}
+
+function releaseTask(taskText: string): void {
+  claimedTasks.delete(taskText);
+}
+
+// --- Merge lock (serialize merges to main) ---
+
+let mergeLockHeld = false;
+const mergeLockQueue: Array<() => void> = [];
+
+async function acquireMergeLock(): Promise<void> {
+  if (!mergeLockHeld) {
+    mergeLockHeld = true;
+    return;
+  }
+  return new Promise((resolve) => {
+    mergeLockQueue.push(() => {
+      mergeLockHeld = true;
+      resolve();
+    });
+  });
+}
+
+function releaseMergeLock(): void {
+  if (mergeLockQueue.length > 0) {
+    const next = mergeLockQueue.shift()!;
+    next();
+  } else {
+    mergeLockHeld = false;
+  }
+}
+
+// --- Constants ---
+
+const AGENT_COUNT = 2;
+const AGENT_COLORS = ["#8be9fd", "#ff79c6"] as const;
+
+const initialAgentState = (): AgentState => ({
+  activityLog: [],
+  currentTaskIdx: -1,
+  iteration: 0,
+  stats: { input: 0, output: 0, costUSD: 0 },
+  status: "Starting",
+});
+
 // --- App Component ---
 
 function App() {
   const [tasks, setTasks] = useState<TaskItem[]>(() => loadTasks());
-  const [activityLog, setActivityLog] = useState<string[]>([]);
-  const [currentTaskIdx, setCurrentTaskIdx] = useState<number>(-1);
-  const [iteration, setIteration] = useState(0);
-  const [stats, setStats] = useState<TokenStats>({ input: 0, output: 0, costUSD: 0 });
-  const [agentStatus, setAgentStatus] = useState<"Starting" | "Running" | "Done">("Starting");
+  const [agentStates, setAgentStates] = useState<AgentState[]>(() =>
+    Array.from({ length: AGENT_COUNT }, initialAgentState)
+  );
+  const [activeAgentView, setActiveAgentView] = useState(0);
+  const [overallStatus, setOverallStatus] = useState<"Starting" | "Running" | "Done">("Starting");
   const [promptMsg, setPromptMsg] = useState<{ text: string; color: string } | null>(null);
   const [inputKey, setInputKey] = useState(0);
   const { width, height } = useTerminalDimensions();
   const iterRef = useRef(0);
   const loopRunningRef = useRef(false);
 
-  // Only Ctrl+C to quit — avoids conflicting with the prompt bar's text input
+  const updateAgent = useCallback((id: number, update: Partial<AgentState>) => {
+    setAgentStates((prev) => {
+      const next = [...prev];
+      next[id] = { ...next[id], ...update };
+      return next;
+    });
+  }, []);
+
+  const appendLog = useCallback((id: number, entry: string) => {
+    setAgentStates((prev) => {
+      const next = [...prev];
+      next[id] = {
+        ...next[id],
+        activityLog: [...next[id].activityLog.slice(-200), entry],
+      };
+      return next;
+    });
+  }, []);
+
   useKeyboard((key) => {
     if (key.ctrl && key.name === "c") {
       process.exit(0);
     }
+    if (key.name === "left") {
+      setActiveAgentView((v) => Math.max(0, v - 1));
+    }
+    if (key.name === "right") {
+      setActiveAgentView((v) => Math.min(AGENT_COUNT - 1, v + 1));
+    }
   });
+
+  const runSingleAgent = useCallback(
+    async (agentId: number) => {
+      while (true) {
+        // Atomically claim the next available task
+        const currentTask = claimNextTask();
+        if (!currentTask) break;
+
+        iterRef.current++;
+        const iterNum = iterRef.current;
+
+        updateAgent(agentId, {
+          iteration: iterNum,
+          status: "Running",
+          activityLog: [],
+          currentTaskIdx: -1,
+        });
+        setOverallStatus("Running");
+
+        const freshTasks = loadTasks();
+        const taskIdx = freshTasks.findIndex(
+          (t) => t.status === "incomplete" && t.text === currentTask
+        );
+        updateAgent(agentId, { currentTaskIdx: taskIdx });
+        setTasks(freshTasks);
+
+        // Create an isolated git worktree for this task
+        const branchName = `task/agent${agentId + 1}-iter-${iterNum}`;
+        const worktreePath = `/tmp/orch-worktree-a${agentId}-${iterNum}-${Date.now()}`;
+        let worktreeCreated = false;
+
+        try {
+          createWorktree(branchName, worktreePath);
+          worktreeCreated = true;
+          appendLog(agentId, `\u{1F333} Worktree: ${branchName}`);
+        } catch (e) {
+          appendLog(agentId, `\u26A0\uFE0F Worktree failed (${e}), skipping task`);
+          releaseTask(currentTask);
+          continue;
+        }
+
+        // Run the agent — use absolute paths so concurrent agents don't conflict
+        for await (const message of query({
+          prompt: `You are Agent ${agentId + 1}. You are working in a git worktree at: ${worktreePath}
+The main repository is at: ${mainRepoPath}
+
+Your assigned task is: "${currentTask}"
+
+Instructions:
+1. All file operations MUST use absolute paths under ${worktreePath}/
+2. Read tasks at ${worktreePath}/TASKS.md
+3. Work on ONLY the single task: "${currentTask}"
+4. For Bash commands always start with: cd "${worktreePath}" && <rest of command>
+5. After completing the task, mark it complete in ${worktreePath}/TASKS.md (change [ ] to [x])
+6. Work on ONLY this one task, then stop.`,
+          options: {
+            model: "claude-sonnet-4-6",
+            allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "WebFetch"],
+            permissionMode: "bypassPermissions",
+          },
+        })) {
+          if (message.type === "assistant") {
+            for (const block of message.message.content) {
+              if (block.type === "tool_use") {
+                const input = block.input as Record<string, unknown>;
+                let hint = "";
+                if (typeof input.command === "string") hint = `$ ${input.command}`;
+                else if (typeof input.file_path === "string")
+                  hint = input.file_path.replace(worktreePath + "/", "");
+                else if (typeof input.pattern === "string") hint = input.pattern;
+                else if (typeof input.path === "string")
+                  hint = input.path.replace(worktreePath + "/", "");
+                const trimmed = hint.length > 55 ? hint.slice(0, 52) + "..." : hint;
+                appendLog(agentId, `\u{1F527} ${block.name}${trimmed ? ": " + trimmed : ""}`);
+              }
+            }
+          } else if (message.type === "result") {
+            const usages = Object.values(message.modelUsage) as ModelUsage[];
+            updateAgent(agentId, {
+              stats: {
+                input: usages.reduce((s, m) => s + m.inputTokens, 0),
+                output: usages.reduce((s, m) => s + m.outputTokens, 0),
+                costUSD: message.total_cost_usd,
+              },
+            });
+          }
+        }
+
+        if (worktreeCreated) {
+          // Commit the task work inside the worktree
+          commitInWorktree(worktreePath, `Complete task: ${currentTask}`);
+
+          // Acquire merge lock — only one agent merges to main at a time
+          await acquireMergeLock();
+          try {
+            appendLog(agentId, `\u{1F500} Merging ${branchName} \u2192 main...`);
+            const merged = mergeToMain(branchName, currentTask);
+
+            if (!merged) {
+              const conflictFiles = getConflictFiles();
+              appendLog(agentId, `\u26A0\uFE0F Conflicts: ${conflictFiles.join(", ") || "see git status"}`);
+              appendLog(agentId, `\u{1F916} Running conflict-resolution agent...`);
+
+              for await (const message of query({
+                prompt: `There are merge conflicts in the git repository at ${mainRepoPath}. Please:
+1. Run 'git status' in ${mainRepoPath} to see conflicting files
+2. Read each conflicting file to understand the conflict markers (<<<<<<<, =======, >>>>>>>)
+3. Resolve each conflict by editing the file (remove all conflict markers)
+4. Stage resolved files with 'git add <file>'
+5. Complete the merge with: cd "${mainRepoPath}" && git commit --no-edit
+
+Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run git status to find them"}`,
+                options: {
+                  model: "claude-sonnet-4-6",
+                  allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
+                  permissionMode: "bypassPermissions",
+                },
+              })) {
+                if (message.type === "assistant") {
+                  for (const block of message.message.content) {
+                    if (block.type === "tool_use") {
+                      const input = block.input as Record<string, unknown>;
+                      let hint = "";
+                      if (typeof input.command === "string") hint = `$ ${input.command}`;
+                      else if (typeof input.file_path === "string")
+                        hint = input.file_path.replace(mainRepoPath + "/", "");
+                      const trimmed = hint.length > 55 ? hint.slice(0, 52) + "..." : hint;
+                      appendLog(agentId, `\u{1F527} ${block.name}${trimmed ? ": " + trimmed : ""}`);
+                    }
+                  }
+                }
+              }
+            }
+
+            appendLog(agentId, `\u2705 Merged & cleaned up`);
+          } finally {
+            releaseMergeLock();
+          }
+
+          removeWorktree(worktreePath, branchName);
+        }
+
+        // Release the claim and refresh task list
+        releaseTask(currentTask);
+        setTasks(loadTasks());
+        updateAgent(agentId, { currentTaskIdx: -1 });
+
+        // Check if there are still tasks left; if not, break early
+        if (getIncompleteTaskCount() === 0 && claimedTasks.size === 0) break;
+      }
+
+      updateAgent(agentId, { status: "Done", currentTaskIdx: -1 });
+    },
+    [updateAgent, appendLog]
+  );
 
   const startAgentLoop = useCallback(async () => {
     if (loopRunningRef.current) return;
     loopRunningRef.current = true;
 
-    while (getIncompleteTaskCount() > 0) {
-      iterRef.current++;
-      const iterNum = iterRef.current;
-      setIteration(iterNum);
-      setAgentStatus("Running");
-      setActivityLog([]);
-
-      const freshTasks = loadTasks();
-      const taskIdx = freshTasks.findIndex((t) => t.status === "incomplete");
-      setCurrentTaskIdx(taskIdx);
-      setTasks(freshTasks);
-
-      const currentTask = getFirstIncompleteTask();
-
-      // Create an isolated git worktree for this task
-      const branchName = `task/iter-${iterNum}`;
-      const worktreePath = `/tmp/orch-worktree-${iterNum}-${Date.now()}`;
-      let worktreeCreated = false;
-
-      try {
-        createWorktree(branchName, worktreePath);
-        worktreeCreated = true;
-        process.chdir(worktreePath);
-        setActivityLog((prev) => [...prev, `\u{1F333} Worktree: ${branchName}`]);
-      } catch (e) {
-        setActivityLog((prev) => [
-          ...prev,
-          `\u26A0\uFE0F Worktree failed (${e}), working in main repo`,
-        ]);
-      }
-
-      // Run the agent — if worktreeCreated, cwd is now the worktree
-      for await (const message of query({
-        prompt:
-          "Read the TASKS.md file in the repository root. Find the first task that is incomplete (marked with [ ]) and start working on it. Once the task is complete, mark it as complete in TASKS.md by changing [ ] to [x]. Work on only one task.",
-        options: {
-          model: "claude-sonnet-4-6",
-          allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "WebFetch"],
-          permissionMode: "bypassPermissions",
-        },
-      })) {
-        if (message.type === "assistant") {
-          for (const block of message.message.content) {
-            if (block.type === "tool_use") {
-              const input = block.input as Record<string, unknown>;
-              let hint = "";
-              if (typeof input.command === "string") hint = `$ ${input.command}`;
-              else if (typeof input.file_path === "string")
-                hint = input.file_path.replace(process.cwd() + "/", "");
-              else if (typeof input.pattern === "string") hint = input.pattern;
-              else if (typeof input.path === "string")
-                hint = input.path.replace(process.cwd() + "/", "");
-              const trimmed = hint.length > 55 ? hint.slice(0, 52) + "..." : hint;
-              const entry = `\u{1F527} ${block.name}${trimmed ? ": " + trimmed : ""}`;
-              setActivityLog((prev) => [...prev.slice(-200), entry]);
-            }
-          }
-        } else if (message.type === "result") {
-          const usages = Object.values(message.modelUsage) as ModelUsage[];
-          setStats({
-            input: usages.reduce((s, m) => s + m.inputTokens, 0),
-            output: usages.reduce((s, m) => s + m.outputTokens, 0),
-            costUSD: message.total_cost_usd,
-          });
-        }
-      }
-
-      // Restore cwd to main repo
-      if (worktreeCreated) {
-        process.chdir(mainRepoPath);
-      }
-
-      if (worktreeCreated) {
-        // Commit the task work inside the worktree
-        if (currentTask) {
-          commitInWorktree(worktreePath, `Complete task: ${currentTask}`);
-        }
-
-        // Merge the worktree branch back into main
-        setActivityLog((prev) => [...prev, `\u{1F500} Merging ${branchName} \u2192 main...`]);
-        const merged = mergeToMain(branchName, currentTask ?? `iter-${iterNum}`);
-
-        if (!merged) {
-          // Merge failed due to conflicts — let the agent resolve them
-          const conflictFiles = getConflictFiles();
-          setActivityLog((prev) => [
-            ...prev,
-            `\u26A0\uFE0F Conflicts: ${conflictFiles.join(", ") || "see git status"}`,
-            `\u{1F916} Running conflict-resolution agent...`,
-          ]);
-
-          for await (const message of query({
-            prompt: `There are merge conflicts in the git repository at ${mainRepoPath}. You just completed a task and the changes conflict with what was in main. You have the most context on the intended changes.
-
-Please:
-1. Run 'git status' to see all conflicting files
-2. Read each conflicting file to understand the conflict markers (<<<<<<<, =======, >>>>>>>)
-3. Resolve each conflict by editing the file to keep the correct content (remove all conflict markers)
-4. Stage resolved files with 'git add <file>'
-5. Complete the merge with: git commit --no-edit
-
-Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run git status to find them"}`,
-            options: {
-              model: "claude-sonnet-4-6",
-              allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
-              permissionMode: "bypassPermissions",
-            },
-          })) {
-            if (message.type === "assistant") {
-              for (const block of message.message.content) {
-                if (block.type === "tool_use") {
-                  const input = block.input as Record<string, unknown>;
-                  let hint = "";
-                  if (typeof input.command === "string") hint = `$ ${input.command}`;
-                  else if (typeof input.file_path === "string")
-                    hint = input.file_path.replace(mainRepoPath + "/", "");
-                  const trimmed = hint.length > 55 ? hint.slice(0, 52) + "..." : hint;
-                  const entry = `\u{1F527} ${block.name}${trimmed ? ": " + trimmed : ""}`;
-                  setActivityLog((prev) => [...prev.slice(-200), entry]);
-                }
-              }
-            }
-          }
-        }
-
-        setActivityLog((prev) => [...prev, `\u2705 Merged & cleaned up`]);
-
-        // Clean up the worktree and branch
-        removeWorktree(worktreePath, branchName);
-      }
-
-      const updatedTasks = loadTasks();
-      setTasks(updatedTasks);
-      setCurrentTaskIdx(-1);
-    }
+    await Promise.all(
+      Array.from({ length: AGENT_COUNT }, (_, id) => runSingleAgent(id))
+    );
 
     loopRunningRef.current = false;
-    setAgentStatus("Done");
-    setCurrentTaskIdx(-1);
-  }, []);
+    setOverallStatus("Done");
+  }, [runSingleAgent]);
 
   useEffect(() => {
     startAgentLoop();
@@ -291,7 +399,7 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
 
   function handlePromptSubmit(value: string) {
     const trimmed = value.trim();
-    setInputKey((k) => k + 1); // Always reset the input after submit
+    setInputKey((k) => k + 1);
 
     if (trimmed.startsWith("/add ")) {
       const taskText = trimmed.slice(5).trim();
@@ -302,7 +410,6 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
         setTasks(updated);
         setPromptMsg({ text: `\u2713 Task added: ${taskText}`, color: "#50fa7b" });
         setTimeout(() => setPromptMsg(null), 3000);
-        // Restart the agent loop if it stopped (no more tasks before)
         startAgentLoop();
       } else {
         setPromptMsg({ text: "Usage: /add <task description>", color: "#f1fa8c" });
@@ -318,9 +425,6 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
   }
 
   const leftPanelWidth = Math.max(28, Math.floor(width * 0.36));
-  const statusColor =
-    agentStatus === "Done" ? "#50fa7b" : agentStatus === "Running" ? "#f1fa8c" : "#8be9fd";
-
   const completedCount = tasks.filter((t) => t.status === "complete").length;
   const incompleteCount = tasks.filter((t) => t.status === "incomplete").length;
   const totalCount = completedCount + incompleteCount;
@@ -329,6 +433,21 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
   const progressFilled = Math.round((progressPct / 100) * progressBarWidth);
   const progressFilledStr = "\u2588".repeat(progressFilled);
   const progressEmptyStr = "\u2591".repeat(progressBarWidth - progressFilled);
+
+  const activeAgent = agentStates[activeAgentView];
+  const activeColor = AGENT_COLORS[activeAgentView];
+  const statusColor =
+    overallStatus === "Done" ? "#50fa7b" : overallStatus === "Running" ? "#f1fa8c" : "#8be9fd";
+
+  // All task indices currently being worked on (for highlighting)
+  const busyTaskIndices = new Set(
+    agentStates.map((a) => a.currentTaskIdx).filter((i) => i >= 0)
+  );
+
+  const a0 = agentStates[0];
+  const a1 = agentStates[1];
+  const a0Icon = a0.status === "Done" ? "\u2713" : a0.status === "Running" ? "\u25b6" : "\u00b7";
+  const a1Icon = a1.status === "Done" ? "\u2713" : a1.status === "Running" ? "\u25b6" : "\u00b7";
 
   return (
     <box flexDirection="column" width={width} height={height} backgroundColor="#282a36">
@@ -343,7 +462,9 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
       >
         <text>
           <span fg="#bd93f9">Autonomous Task Agent</span>
-          <span fg="#6272a4"> — powered by Claude Sonnet — press </span>
+          <span fg="#6272a4"> — 2 agents — </span>
+          <span fg="#f8f8f2">left/right arrows</span>
+          <span fg="#6272a4"> switch agent view — </span>
           <span fg="#f8f8f2">Ctrl+C</span>
           <span fg="#6272a4"> to quit</span>
         </text>
@@ -380,10 +501,20 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
             </text>
           </box>
           {tasks.map((task, i) => {
-            const isCurrent = i === currentTaskIdx;
+            const isBusy = busyTaskIndices.has(i);
             const isComplete = task.status === "complete";
-            const fg = isCurrent ? "#ffd700" : isComplete ? "#50fa7b" : "#6272a4";
-            const icon = isCurrent ? "\u25b6" : isComplete ? "\u2713" : "\u00b7";
+            // Find which agent (if any) is working on this task
+            const agentOnTask = agentStates.findIndex((a) => a.currentTaskIdx === i);
+            const fg = isBusy
+              ? agentOnTask >= 0 ? AGENT_COLORS[agentOnTask] : "#ffd700"
+              : isComplete
+              ? "#50fa7b"
+              : "#6272a4";
+            const icon = isBusy
+              ? agentOnTask >= 0 ? `${agentOnTask + 1}` : "\u25b6"
+              : isComplete
+              ? "\u2713"
+              : "\u00b7";
             const numStr = String(i + 1).padStart(2, " ");
             const maxTextLen = Math.max(8, leftPanelWidth - 9);
             const label =
@@ -394,7 +525,7 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
               <box
                 key={i}
                 paddingLeft={1}
-                backgroundColor={isCurrent ? "#2e303e" : "#1e1f2a"}
+                backgroundColor={isBusy ? "#2e303e" : "#1e1f2a"}
               >
                 <text fg={fg}>
                   {numStr} {icon} {label}
@@ -406,14 +537,14 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
 
         {/* Activity Log Panel */}
         <scrollbox
-          title={` Agent Activity — Iteration #${iteration} `}
+          title={` Agent ${activeAgentView + 1} Activity  Iter #${activeAgent.iteration}  ${activeAgent.status} `}
           focused={false}
           flexGrow={1}
           stickyScroll
           stickyStart="bottom"
-          borderColor="#6272a4"
+          borderColor={activeColor}
           style={{
-            rootOptions: { backgroundColor: "#282a36", borderColor: "#6272a4" },
+            rootOptions: { backgroundColor: "#282a36", borderColor: activeColor },
             wrapperOptions: { backgroundColor: "#282a36" },
             viewportOptions: { backgroundColor: "#282a36" },
             contentOptions: { backgroundColor: "#282a36" },
@@ -425,12 +556,25 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
             },
           }}
         >
-          {activityLog.length === 0 ? (
+          {/* Agent switcher tabs */}
+          <box paddingLeft={1} paddingTop={1} paddingBottom={1}>
+            <text>
+              <span fg={activeAgentView === 0 ? AGENT_COLORS[0] : "#6272a4"}>
+                {activeAgentView === 0 ? "[" : " "}Agent 1 {a0Icon}{activeAgentView === 0 ? "]" : " "}
+              </span>
+              <span fg="#44475a">  </span>
+              <span fg={activeAgentView === 1 ? AGENT_COLORS[1] : "#6272a4"}>
+                {activeAgentView === 1 ? "[" : " "}Agent 2 {a1Icon}{activeAgentView === 1 ? "]" : " "}
+              </span>
+            </text>
+          </box>
+
+          {activeAgent.activityLog.length === 0 ? (
             <box paddingLeft={1} paddingTop={1}>
               <text fg="#6272a4">Waiting for agent to start...</text>
             </box>
           ) : (
-            activityLog.map((entry, i) => (
+            activeAgent.activityLog.map((entry, i) => (
               <box key={i} paddingLeft={1}>
                 <text fg="#8be9fd">{entry}</text>
               </box>
@@ -443,18 +587,24 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
       <box border height={3} paddingLeft={1} backgroundColor="#1e1f2a" borderColor="#6272a4">
         <text>
           <span fg="#6272a4">Status: </span>
-          <span fg={statusColor}>{agentStatus}</span>
-          <span fg="#44475a">  \u2502  </span>
-          <span fg="#6272a4">Iter: </span>
-          <span fg="#f8f8f2">#{iteration}</span>
-          <span fg="#44475a">  \u2502  </span>
+          <span fg={statusColor}>{overallStatus}</span>
+          <span fg="#44475a">   </span>
+          <span fg={AGENT_COLORS[0]}>A1: </span>
+          <span fg="#f8f8f2">${a0.stats.costUSD.toFixed(3)}</span>
+          <span fg="#44475a">   </span>
+          <span fg={AGENT_COLORS[1]}>A2: </span>
+          <span fg="#f8f8f2">${a1.stats.costUSD.toFixed(3)}</span>
+          <span fg="#44475a">   </span>
+          <span fg="#6272a4">Total: </span>
+          <span fg="#f8f8f2">
+            ${(a0.stats.costUSD + a1.stats.costUSD).toFixed(4)} USD
+          </span>
+          <span fg="#44475a">   </span>
           <span fg="#6272a4">Tokens: </span>
           <span fg="#f8f8f2">
-            {stats.input.toLocaleString()} in + {stats.output.toLocaleString()} out
+            {(a0.stats.input + a1.stats.input).toLocaleString()} in +{" "}
+            {(a0.stats.output + a1.stats.output).toLocaleString()} out
           </span>
-          <span fg="#44475a">  \u2502  </span>
-          <span fg="#6272a4">Cost: </span>
-          <span fg="#f8f8f2">${stats.costUSD.toFixed(4)} USD</span>
         </text>
       </box>
 
