@@ -197,3 +197,46 @@ The `>` used as part of the agent tab indicator (`[Agent 1 >]`) is functional bu
 4. **Fix number bleed into activity log icons** — The `🔧7` artifact in the activity log needs investigation. Something is writing a numeric character into the stream without proper buffering/clearing.
 
 5. **Show live token stats during task execution** — Even approximate in-progress token counts would make the stats footer useful during long-running tasks rather than showing zeros until completion.
+
+---
+
+## Addendum — Agent 1 Live Observation (February 2026)
+
+> I ran `bun run index.tsx` via `ht-mcp` and captured three snapshots over ~35 seconds. Below are my direct observations from this session.
+
+### What I Saw
+
+The TUI launched immediately and rendered a clean layout with:
+- **Header**: `ORCH` + subtitle with keyboard hints
+- **Left panel**: Task list showing 27/29 complete (93%) with a progress bar `#########################--  93%`
+- **Right panel**: Agent 1 Activity, Iter #1, Running — showing a few tool call entries
+- **Footer**: Status bar with cost tracking at $0.000 for both agents
+- **Prompt bar**: Interactive `/add` input
+
+The color scheme (observed via ht-mcp character rendering) is predominantly white-on-dark with box-drawing borders.
+
+### Confirmed Observations
+
+**Works well:**
+- The `Tasks (27/29)` counter in the panel title border is immediately informative
+- The `🔧 Read: TASKS.md` style activity log entries are compact and readable
+- The `[Agent 1 >]   Agent 2 >` tab indicator communicates active state clearly
+- Keyboard navigation hint in header is a good UX touch
+- The TUI launched without errors and showed agent activity within ~8 seconds of startup
+
+**Issues directly observed:**
+- **`▀` character at task row ~14**: The scrollbar half-block character appears at the edge of the task list, partially overlapping the last visible task description. This is visible in the raw snapshot and confirms the scrollbar rendering issue mentioned elsewhere.
+- **`██` solid block characters** fill the right edge of the task list (scrollbar track). These render as large solid blocks rather than a clean scrollbar, which looks heavy.
+- **Stats footer border shows `──────────────────────────` with `??`** garbage characters embedded, confirming the broken emoji/Unicode character issue.
+- **Cost/token stats showed $0.000 / 0 tokens throughout** all three snapshots despite active tool calls visible in the activity log.
+- **Worktree branch name wraps to second line**: `task/right-now-if-i-have-0-incomplete-tasks-t-` wraps to `321c9160` on the next line with no indentation, looking like a separate log entry.
+
+### Final Take
+
+The TUI is genuinely functional and well-designed for its purpose. The information hierarchy is correct, the color scheme is pleasant, and the dual-agent view with keyboard navigation is a real achievement for a terminal application built by AI agents. The main issues holding it back from feeling polished are:
+
+1. Unicode/emoji character rendering artifacts (broken chars in footer border + prompt)
+2. The stats that show zero throughout active runs
+3. The task list not bringing in-progress items into view
+
+Fix those three things and this TUI would feel production-quality.
