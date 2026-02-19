@@ -1,6 +1,6 @@
 import { createCliRenderer } from "@opentui/core";
 import { createRoot, useKeyboard, useTerminalDimensions } from "@opentui/react";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { query, type ModelUsage } from "@anthropic-ai/claude-agent-sdk";
 import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
@@ -71,79 +71,115 @@ function App() {
   const [iteration, setIteration] = useState(0);
   const [stats, setStats] = useState<TokenStats>({ input: 0, output: 0, costUSD: 0 });
   const [agentStatus, setAgentStatus] = useState<"Starting" | "Running" | "Done">("Starting");
+  const [promptMsg, setPromptMsg] = useState<{ text: string; color: string } | null>(null);
+  const [inputKey, setInputKey] = useState(0);
   const { width, height } = useTerminalDimensions();
   const iterRef = useRef(0);
+  const loopRunningRef = useRef(false);
 
+  // Only Ctrl+C to quit — avoids conflicting with the prompt bar's text input
   useKeyboard((key) => {
-    if (key.name === "q" || (key.ctrl && key.name === "c")) {
+    if (key.ctrl && key.name === "c") {
       process.exit(0);
     }
   });
 
-  useEffect(() => {
-    async function agentLoop() {
-      while (getIncompleteTaskCount() > 0) {
-        iterRef.current++;
-        const iterNum = iterRef.current;
-        setIteration(iterNum);
-        setAgentStatus("Running");
-        setActivityLog([]);
+  const startAgentLoop = useCallback(async () => {
+    if (loopRunningRef.current) return;
+    loopRunningRef.current = true;
 
-        const freshTasks = loadTasks();
-        const taskIdx = freshTasks.findIndex((t) => t.status === "incomplete");
-        setCurrentTaskIdx(taskIdx);
-        setTasks(freshTasks);
+    while (getIncompleteTaskCount() > 0) {
+      iterRef.current++;
+      const iterNum = iterRef.current;
+      setIteration(iterNum);
+      setAgentStatus("Running");
+      setActivityLog([]);
 
-        const currentTask = getFirstIncompleteTask();
+      const freshTasks = loadTasks();
+      const taskIdx = freshTasks.findIndex((t) => t.status === "incomplete");
+      setCurrentTaskIdx(taskIdx);
+      setTasks(freshTasks);
 
-        for await (const message of query({
-          prompt:
-            "Read the TASKS.md file in the repository root. Find the first task that is incomplete (marked with [ ]) and start working on it. Once the task is complete, mark it as complete in TASKS.md by changing [ ] to [x]. Work on only one task.",
-          options: {
-            model: "claude-sonnet-4-6",
-            allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "WebFetch"],
-            permissionMode: "bypassPermissions",
-          },
-        })) {
-          if (message.type === "assistant") {
-            for (const block of message.message.content) {
-              if (block.type === "tool_use") {
-                const input = block.input as Record<string, unknown>;
-                let hint = "";
-                if (typeof input.command === "string") hint = `$ ${input.command}`;
-                else if (typeof input.file_path === "string")
-                  hint = input.file_path.replace(process.cwd() + "/", "");
-                else if (typeof input.pattern === "string") hint = input.pattern;
-                else if (typeof input.path === "string")
-                  hint = input.path.replace(process.cwd() + "/", "");
-                const trimmed = hint.length > 55 ? hint.slice(0, 52) + "..." : hint;
-                const entry = `\u{1F527} ${block.name}${trimmed ? ": " + trimmed : ""}`;
-                setActivityLog((prev) => [...prev.slice(-200), entry]);
-              }
+      const currentTask = getFirstIncompleteTask();
+
+      for await (const message of query({
+        prompt:
+          "Read the TASKS.md file in the repository root. Find the first task that is incomplete (marked with [ ]) and start working on it. Once the task is complete, mark it as complete in TASKS.md by changing [ ] to [x]. Work on only one task.",
+        options: {
+          model: "claude-sonnet-4-6",
+          allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "WebFetch"],
+          permissionMode: "bypassPermissions",
+        },
+      })) {
+        if (message.type === "assistant") {
+          for (const block of message.message.content) {
+            if (block.type === "tool_use") {
+              const input = block.input as Record<string, unknown>;
+              let hint = "";
+              if (typeof input.command === "string") hint = `$ ${input.command}`;
+              else if (typeof input.file_path === "string")
+                hint = input.file_path.replace(process.cwd() + "/", "");
+              else if (typeof input.pattern === "string") hint = input.pattern;
+              else if (typeof input.path === "string")
+                hint = input.path.replace(process.cwd() + "/", "");
+              const trimmed = hint.length > 55 ? hint.slice(0, 52) + "..." : hint;
+              const entry = `\u{1F527} ${block.name}${trimmed ? ": " + trimmed : ""}`;
+              setActivityLog((prev) => [...prev.slice(-200), entry]);
             }
-          } else if (message.type === "result") {
-            const usages = Object.values(message.modelUsage) as ModelUsage[];
-            setStats({
-              input: usages.reduce((s, m) => s + m.inputTokens, 0),
-              output: usages.reduce((s, m) => s + m.outputTokens, 0),
-              costUSD: message.total_cost_usd,
-            });
           }
+        } else if (message.type === "result") {
+          const usages = Object.values(message.modelUsage) as ModelUsage[];
+          setStats({
+            input: usages.reduce((s, m) => s + m.inputTokens, 0),
+            output: usages.reduce((s, m) => s + m.outputTokens, 0),
+            costUSD: message.total_cost_usd,
+          });
         }
-
-        if (currentTask) gitCommitTask(currentTask);
-
-        const updatedTasks = loadTasks();
-        setTasks(updatedTasks);
-        setCurrentTaskIdx(-1);
       }
 
-      setAgentStatus("Done");
+      if (currentTask) gitCommitTask(currentTask);
+
+      const updatedTasks = loadTasks();
+      setTasks(updatedTasks);
       setCurrentTaskIdx(-1);
     }
 
-    agentLoop();
+    loopRunningRef.current = false;
+    setAgentStatus("Done");
+    setCurrentTaskIdx(-1);
   }, []);
+
+  useEffect(() => {
+    startAgentLoop();
+  }, [startAgentLoop]);
+
+  function handlePromptSubmit(value: string) {
+    const trimmed = value.trim();
+    setInputKey((k) => k + 1); // Always reset the input after submit
+
+    if (trimmed.startsWith("/add ")) {
+      const taskText = trimmed.slice(5).trim();
+      if (taskText) {
+        const content = readFileSync(tasksPath, "utf-8");
+        writeFileSync(tasksPath, content.trim() + "\n[ ] " + taskText + "\n");
+        const updated = loadTasks();
+        setTasks(updated);
+        setPromptMsg({ text: `\u2713 Task added: ${taskText}`, color: "#50fa7b" });
+        setTimeout(() => setPromptMsg(null), 3000);
+        // Restart the agent loop if it stopped (no more tasks before)
+        startAgentLoop();
+      } else {
+        setPromptMsg({ text: "Usage: /add <task description>", color: "#f1fa8c" });
+        setTimeout(() => setPromptMsg(null), 3000);
+      }
+    } else if (trimmed === "/add") {
+      setPromptMsg({ text: "Usage: /add <task description>", color: "#f1fa8c" });
+      setTimeout(() => setPromptMsg(null), 3000);
+    } else if (trimmed) {
+      setPromptMsg({ text: `Unknown command. Try: /add <task>`, color: "#ff5555" });
+      setTimeout(() => setPromptMsg(null), 3000);
+    }
+  }
 
   const leftPanelWidth = Math.max(28, Math.floor(width * 0.36));
   const statusColor =
@@ -172,7 +208,7 @@ function App() {
         <text>
           <span fg="#bd93f9">Autonomous Task Agent</span>
           <span fg="#6272a4"> — powered by Claude Sonnet — press </span>
-          <span fg="#f8f8f2">q</span>
+          <span fg="#f8f8f2">Ctrl+C</span>
           <span fg="#6272a4"> to quit</span>
         </text>
       </box>
@@ -284,6 +320,31 @@ function App() {
           <span fg="#6272a4">Cost: </span>
           <span fg="#f8f8f2">${stats.costUSD.toFixed(4)} USD</span>
         </text>
+      </box>
+
+      {/* Prompt Bar */}
+      <box
+        border
+        height={3}
+        paddingLeft={1}
+        paddingRight={1}
+        backgroundColor="#1e1f2a"
+        borderColor={promptMsg ? promptMsg.color : "#44475a"}
+        title=" \u2328\ufe0f  Prompt "
+      >
+        <box flexDirection="row" flexGrow={1}>
+          <text fg="#bd93f9">\u203a </text>
+          <input
+            key={inputKey}
+            focused
+            placeholder="/add <task description>"
+            onSubmit={handlePromptSubmit}
+            flexGrow={1}
+          />
+          {promptMsg && (
+            <text fg={promptMsg.color}>   {promptMsg.text}</text>
+          )}
+        </box>
       </box>
     </box>
   );

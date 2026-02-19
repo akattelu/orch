@@ -20,4 +20,4 @@ Features
 [x] Enable access to the WebFetch tool for the agents
 [x] Lets add support for making this interactive with OpenTUI and react. here are some docs: https://raw.githubusercontent.com/anomalyco/opentui/refs/heads/main/packages/react/README.md https://raw.githubusercontent.com/anomalyco/opentui/refs/heads/main/README.md
 [x] Format the task list in a nicer way in the TUI
-[ ] Add a prompt bar at the bottom where a user watching the agents can add a task with /add
+[x] Add a prompt bar at the bottom where a user watching the agents can add a task with /add
