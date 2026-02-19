@@ -16,4 +16,4 @@ Features
 [x] print a message whenever the agent does a tool call with a tiny amount of information on what the tool call is
 [x] At the end of each agent task iteration print out the number of tokens used (and approx cost)
 [x] Add some color to the splash art
-[ ] Enable access to the WebSearch tool for the agents
+[x] Enable access to the WebSearch tool for the agents
