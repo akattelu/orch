@@ -6,7 +6,8 @@ import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { execSync } from "child_process";
 
-const tasksPath = join(process.cwd(), "TASKS.md");
+const mainRepoPath = process.cwd();
+const tasksPath = join(mainRepoPath, "TASKS.md");
 
 // --- Types ---
 
@@ -52,13 +53,68 @@ function getIncompleteTaskCount(): number {
   return loadTasks().filter((t) => t.status === "incomplete").length;
 }
 
-function gitCommitTask(taskDescription: string): void {
+// --- Worktree helpers ---
+
+function createWorktree(branchName: string, worktreePath: string): void {
+  execSync(`git worktree add -b "${branchName}" "${worktreePath}"`, {
+    cwd: mainRepoPath,
+    stdio: "pipe",
+  });
+}
+
+function commitInWorktree(worktreePath: string, message: string): void {
   try {
-    execSync("git add -A", { stdio: "pipe" });
-    const commitMessage = `Complete task: ${taskDescription}`;
-    execSync(`git commit -m ${JSON.stringify(commitMessage)}`, { stdio: "pipe" });
+    execSync("git add -A", { cwd: worktreePath, stdio: "pipe" });
+    execSync(`git commit -m ${JSON.stringify(message)}`, { cwd: worktreePath, stdio: "pipe" });
   } catch {
-    // Ignore git errors (e.g. nothing to commit)
+    // Nothing to commit
+  }
+}
+
+function mergeToMain(branchName: string, taskDescription: string): boolean {
+  try {
+    execSync(
+      `git merge --no-ff "${branchName}" -m ${JSON.stringify(`Complete task: ${taskDescription}`)}`,
+      { cwd: mainRepoPath, stdio: "pipe" }
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getConflictFiles(): string[] {
+  try {
+    const output = execSync("git status --porcelain", {
+      cwd: mainRepoPath,
+      stdio: "pipe",
+    }).toString();
+    return output
+      .split("\n")
+      .filter((l) => l.match(/^(UU|AA|DD|AU|UA|DU|UD)\s/))
+      .map((l) => l.slice(3).trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function removeWorktree(worktreePath: string, branchName: string): void {
+  try {
+    execSync(`git worktree remove --force "${worktreePath}"`, {
+      cwd: mainRepoPath,
+      stdio: "pipe",
+    });
+  } catch {
+    // ignore
+  }
+  try {
+    execSync(`git branch -D "${branchName}"`, {
+      cwd: mainRepoPath,
+      stdio: "pipe",
+    });
+  } catch {
+    // ignore
   }
 }
 
@@ -102,6 +158,24 @@ function App() {
 
       const currentTask = getFirstIncompleteTask();
 
+      // Create an isolated git worktree for this task
+      const branchName = `task/iter-${iterNum}`;
+      const worktreePath = `/tmp/orch-worktree-${iterNum}-${Date.now()}`;
+      let worktreeCreated = false;
+
+      try {
+        createWorktree(branchName, worktreePath);
+        worktreeCreated = true;
+        process.chdir(worktreePath);
+        setActivityLog((prev) => [...prev, `\u{1F333} Worktree: ${branchName}`]);
+      } catch (e) {
+        setActivityLog((prev) => [
+          ...prev,
+          `\u26A0\uFE0F Worktree failed (${e}), working in main repo`,
+        ]);
+      }
+
+      // Run the agent — if worktreeCreated, cwd is now the worktree
       for await (const message of query({
         prompt:
           "Read the TASKS.md file in the repository root. Find the first task that is incomplete (marked with [ ]) and start working on it. Once the task is complete, mark it as complete in TASKS.md by changing [ ] to [x]. Work on only one task.",
@@ -137,7 +211,69 @@ function App() {
         }
       }
 
-      if (currentTask) gitCommitTask(currentTask);
+      // Restore cwd to main repo
+      if (worktreeCreated) {
+        process.chdir(mainRepoPath);
+      }
+
+      if (worktreeCreated) {
+        // Commit the task work inside the worktree
+        if (currentTask) {
+          commitInWorktree(worktreePath, `Complete task: ${currentTask}`);
+        }
+
+        // Merge the worktree branch back into main
+        setActivityLog((prev) => [...prev, `\u{1F500} Merging ${branchName} \u2192 main...`]);
+        const merged = mergeToMain(branchName, currentTask ?? `iter-${iterNum}`);
+
+        if (!merged) {
+          // Merge failed due to conflicts — let the agent resolve them
+          const conflictFiles = getConflictFiles();
+          setActivityLog((prev) => [
+            ...prev,
+            `\u26A0\uFE0F Conflicts: ${conflictFiles.join(", ") || "see git status"}`,
+            `\u{1F916} Running conflict-resolution agent...`,
+          ]);
+
+          for await (const message of query({
+            prompt: `There are merge conflicts in the git repository at ${mainRepoPath}. You just completed a task and the changes conflict with what was in main. You have the most context on the intended changes.
+
+Please:
+1. Run 'git status' to see all conflicting files
+2. Read each conflicting file to understand the conflict markers (<<<<<<<, =======, >>>>>>>)
+3. Resolve each conflict by editing the file to keep the correct content (remove all conflict markers)
+4. Stage resolved files with 'git add <file>'
+5. Complete the merge with: git commit --no-edit
+
+Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run git status to find them"}`,
+            options: {
+              model: "claude-sonnet-4-6",
+              allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
+              permissionMode: "bypassPermissions",
+            },
+          })) {
+            if (message.type === "assistant") {
+              for (const block of message.message.content) {
+                if (block.type === "tool_use") {
+                  const input = block.input as Record<string, unknown>;
+                  let hint = "";
+                  if (typeof input.command === "string") hint = `$ ${input.command}`;
+                  else if (typeof input.file_path === "string")
+                    hint = input.file_path.replace(mainRepoPath + "/", "");
+                  const trimmed = hint.length > 55 ? hint.slice(0, 52) + "..." : hint;
+                  const entry = `\u{1F527} ${block.name}${trimmed ? ": " + trimmed : ""}`;
+                  setActivityLog((prev) => [...prev.slice(-200), entry]);
+                }
+              }
+            }
+          }
+        }
+
+        setActivityLog((prev) => [...prev, `\u2705 Merged & cleaned up`]);
+
+        // Clean up the worktree and branch
+        removeWorktree(worktreePath, branchName);
+      }
 
       const updatedTasks = loadTasks();
       setTasks(updatedTasks);
