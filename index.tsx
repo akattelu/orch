@@ -277,7 +277,7 @@ function App() {
   const [inputKey, setInputKey] = useState(0);
   const { width, height } = useTerminalDimensions();
   const iterRef = useRef(0);
-  const loopRunningRef = useRef(false);
+  const agentRunningRef = useRef<boolean[]>(Array.from({ length: AGENT_COUNT }, () => false));
 
   const updateAgent = useCallback((id: number, update: Partial<AgentState>) => {
     setAgentStates((prev) => {
@@ -312,6 +312,10 @@ function App() {
 
   const runSingleAgent = useCallback(
     async (agentId: number) => {
+      // Guard: don't start an agent that's already running
+      if (agentRunningRef.current[agentId]) return;
+      agentRunningRef.current[agentId] = true;
+
       while (true) {
         // Atomically claim the next available task
         const currentTask = claimNextTask();
@@ -477,21 +481,26 @@ Conflicting files: ${conflictFiles.length > 0 ? conflictFiles.join(", ") : "run 
         if (getIncompleteTaskCount() === 0 && claimedTasks.size === 0) break;
       }
 
+      agentRunningRef.current[agentId] = false;
       updateAgent(agentId, { status: "Done", currentTaskIdx: -1 });
+
+      // If every agent has finished, mark the overall run as Done
+      if (agentRunningRef.current.every((r) => !r)) {
+        setOverallStatus("Done");
+      }
     },
     [updateAgent, appendLog]
   );
 
-  const startAgentLoop = useCallback(async () => {
-    if (loopRunningRef.current) return;
-    loopRunningRef.current = true;
-
-    await Promise.all(
-      Array.from({ length: AGENT_COUNT }, (_, id) => runSingleAgent(id))
-    );
-
-    loopRunningRef.current = false;
-    setOverallStatus("Done");
+  const startAgentLoop = useCallback(() => {
+    // Start any agent that isn't currently running.
+    // This way, adding a new task while one agent is still working
+    // will correctly wake up the idle agent(s) instead of doing nothing.
+    for (let id = 0; id < AGENT_COUNT; id++) {
+      if (!agentRunningRef.current[id]) {
+        runSingleAgent(id);
+      }
+    }
   }, [runSingleAgent]);
 
   useEffect(() => {
