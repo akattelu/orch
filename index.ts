@@ -1,15 +1,168 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { readFileSync, writeFileSync } from "fs";
+import { join } from "path";
+import { execSync } from "child_process";
 
-for await (const message of query({
-  prompt:
-    "Read the TASKS.md file in the repository root. Find the first task that is incomplete (marked with [ ]) and start working on it. Once each task is complete, mark it as complete in TASKS.md by changing [ ] to [x]. Continue until all tasks are done.",
-  options: {
-    model: "claude-haiku-4-5",
-    allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
-    permissionMode: "bypassPermissions",
-  },
-})) {
-  if ("result" in message) {
-    console.log(message.result);
+const args = process.argv.slice(2);
+const tasksPath = join(process.cwd(), "TASKS.md");
+
+// Helper function to get the first incomplete task description
+function getFirstIncompleteTask(): string | null {
+  try {
+    const tasksContent = readFileSync(tasksPath, "utf-8");
+    const lines = tasksContent.split("\n");
+    for (const line of lines) {
+      const match = line.match(/^\[ \]\s(.+)$/);
+      if (match) {
+        return match[1];
+      }
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
+
+// Helper function to stage and commit changes after a task is complete
+function gitCommitTask(taskDescription: string): void {
+  try {
+    execSync("git add -A", { stdio: "inherit" });
+    const commitMessage = `Complete task: ${taskDescription}`;
+    execSync(`git commit -m ${JSON.stringify(commitMessage)}`, { stdio: "inherit" });
+    console.log(`\n✓ Changes committed: "${commitMessage}"\n`);
+  } catch (err) {
+    console.warn("\nWarning: git commit failed (possibly no changes to commit).\n");
+  }
+}
+
+// Helper function to count incomplete tasks
+function getIncompleteTaskCount(): number {
+  try {
+    const tasksContent = readFileSync(tasksPath, "utf-8");
+    const lines = tasksContent.split("\n");
+    let incompleteCount = 0;
+    for (const line of lines) {
+      const match = line.match(/^\[(.)\]\s(.+)$/);
+      if (match && match[1] === " ") {
+        incompleteCount++;
+      }
+    }
+    return incompleteCount;
+  } catch {
+    return 0;
+  }
+}
+
+// Handle 'add' subcommand
+if (args[0] === "add" && args[1]) {
+  const newTask = args.slice(1).join(" ");
+  const tasksContent = readFileSync(tasksPath, "utf-8");
+  const updatedContent = tasksContent.trim() + "\n[ ] " + newTask + "\n";
+  writeFileSync(tasksPath, updatedContent);
+  console.log(`Added task: ${newTask}`);
+  process.exit(0);
+}
+
+// Handle 'list' subcommand
+if (args[0] === "list") {
+  const tasksContent = readFileSync(tasksPath, "utf-8");
+  const lines = tasksContent.split("\n");
+
+  let completed = 0;
+  let incomplete = 0;
+  const tasks: { status: string; text: string }[] = [];
+
+  for (const line of lines) {
+    const match = line.match(/^\[(.)\]\s(.+)$/);
+    if (match) {
+      const [, status, text] = match;
+      const isComplete = status === "x";
+      if (isComplete) {
+        completed++;
+      } else {
+        incomplete++;
+      }
+      tasks.push({ status: isComplete ? "✓" : " ", text });
+    }
+  }
+
+  console.log("Tasks:\n");
+  tasks.forEach((task, index) => {
+    console.log(`  [${task.status}] ${task.text}`);
+  });
+  console.log(`\nTotal: ${completed} completed, ${incomplete} incomplete`);
+  process.exit(0);
+}
+
+// Print a splash screen with introductory text
+function printSplashScreen(): void {
+  const line = "═".repeat(60);
+  console.log(`
+╔${line}╗
+║${"  ██████╗ ██████╗  ██████╗██╗  ██╗".padEnd(60)}║
+║${"  ██╔═══██╗██╔══██╗██╔════╝██║  ██║".padEnd(60)}║
+║${"  ██║   ██║██████╔╝██║     ███████║".padEnd(60)}║
+║${"  ██║   ██║██╔══██╗██║     ██╔══██║".padEnd(60)}║
+║${"  ╚██████╔╝██║  ██║╚██████╗██║  ██║".padEnd(60)}║
+║${"   ╚═════╝ ╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝".padEnd(60)}║
+║${"".padEnd(60)}║
+║${"  Autonomous Task Agent — powered by Claude".padEnd(60)}║
+║${"".padEnd(60)}║
+║${"  Reads TASKS.md, completes each task in order,".padEnd(60)}║
+║${"  commits changes, and loops until all done.".padEnd(60)}║
+║${"".padEnd(60)}║
+║${"  Usage:".padEnd(60)}║
+║${"    bun run index.ts              Run the agent".padEnd(60)}║
+║${"    bun run index.ts add <task>   Add a new task".padEnd(60)}║
+║${"    bun run index.ts list         List all tasks".padEnd(60)}║
+║${"".padEnd(60)}║
+╚${line}╝
+`);
+}
+
+// Default: run the agent with a loop until all tasks are complete
+async function runAgentLoop() {
+  printSplashScreen();
+  let iteration = 0;
+
+  while (getIncompleteTaskCount() > 0) {
+    iteration++;
+    const incompleteCount = getIncompleteTaskCount();
+    
+    console.log(`\n${"=".repeat(60)}`);
+    console.log(`Agent Iteration #${iteration}`);
+    console.log(`Incomplete tasks remaining: ${incompleteCount}`);
+    console.log(`${"=".repeat(60)}\n`);
+
+    // Capture the current first incomplete task before running the agent
+    const currentTask = getFirstIncompleteTask();
+
+    // Run the agent for one task
+    for await (const message of query({
+      prompt:
+        "Read the TASKS.md file in the repository root. Find the first task that is incomplete (marked with [ ]) and start working on it. Once the task is complete, mark it as complete in TASKS.md by changing [ ] to [x]. Work on only one task.",
+      options: {
+        model: "claude-sonnet-4-6",
+        allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
+        permissionMode: "bypassPermissions",
+      },
+    })) {
+      if ("result" in message) {
+        console.log(message.result);
+      }
+    }
+    
+    // Stage and commit changes for the completed task
+    if (currentTask) {
+      gitCommitTask(currentTask);
+    }
+
+    console.log(`\nIteration #${iteration} completed.\n`);
+  }
+  
+  console.log(`\n${"=".repeat(60)}`);
+  console.log("✓ All tasks completed!");
+  console.log(`${"=".repeat(60)}\n`);
+}
+
+runAgentLoop().catch(console.error);

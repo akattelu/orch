@@ -5,6 +5,11 @@ Features
 [x] Add a package.json script for bun build --compile to create an output binary for the agent
 
 
-[ ] Only work on one task at a time, and the following agent invoked from index.ts can read the tasks file again and work on the next incomplete task
-[ ] Make a subcommand for the CLI application. Starting with no arguments should start the agent. And running `bun run index.ts -- add "new task"` should add a new task to the TASKS.md queue.
-[ ] Make a subcommand for listing all the tasks marked with incomplete/complete
+[x] Only work on one task at a time, and the following agent invoked from index.ts can read the tasks file again and work on the next incomplete task
+[x] Make a subcommand for the CLI application. Starting with no arguments should start the agent. And running `bun run index.ts -- add "new task"` should add a new task to the TASKS.md queue.
+[x] Make a subcommand for listing all the tasks marked with incomplete/complete
+[x] Add a loop into the agent where each agent will only work on one task at a time, and then the loop keeps running until all tasks are complete
+[x] Switch the model to sonnet 4.6
+[x] Print out some output so we can see what the model is currently doing like its train of thought
+[x] after each task is complete, the agent should stage and commit the changes with git
+[x] make a 'splash screen' that shows a small introductory text when the agent starts
